@@ -1,0 +1,7 @@
+Project Demo Video:
+https://drive.google.com/file/d/1aQaQup0ol2CiVRvDwau0H6H9iCDfzU4p/view?usp=sharing
+
+Description:
+This video demonstrates the Smart Ambulance dashboard,
+real-time patient monitoring, semantic alerts,
+and Firebase-based secure login.
