@@ -1,0 +1,254 @@
+# ambulance_ui.py
+import streamlit as st
+import pandas as pd
+import datetime
+import random
+import pyrebase
+import firebase_admin
+from firebase_admin import credentials, db
+
+# Initialize Firebase for ambulance_ui (similar to app.py)
+@st.cache_resource
+def initialize_firebase_ambulance_ui():
+    try:
+        if "firebase_credentials" not in st.secrets or "firebase_config" not in st.secrets:
+             st.error("🚨 Firebase configuration is missing from Streamlit secrets for ambulance_ui.")
+             return None
+
+        firebase_creds = dict(st.secrets["firebase_credentials"])
+        firebase_config = dict(st.secrets["firebase_config"])
+
+        # Check if app is already initialized, if not, initialize
+        if not firebase_admin._apps:
+            cred = credentials.Certificate(firebase_creds)
+            # Ensure databaseURL is passed for admin SDK initialization
+            firebase_admin.initialize_app(cred, {'databaseURL': firebase_config['databaseURL']})
+
+        # Pyrebase for auth (if needed for staff login within this module)
+        full_pyrebase_app = pyrebase.initialize_app(firebase_config)
+        return full_pyrebase_app.auth()
+    except Exception as e:
+        st.error(f"🚨 Firebase initialization failed in ambulance_ui: {e}")
+        return None
+
+def ambulance_login_page():
+    """Renders the login page for ambulance staff."""
+    st.title("Ambulance Staff Login")
+
+    _, col, _ = st.columns([1, 1.2, 1])
+
+    with col:
+        with st.form("ambulance_login_form", clear_on_submit=False):
+            st.markdown("<h3>Staff Login</h3>", unsafe_allow_html=True)
+            email = st.text_input("Email", placeholder="staff@ambulance.in", key="ambulance_login_email_input")
+            password = st.text_input("Password", type="password", placeholder="••••••••", key="ambulance_login_password_input")
+            submit_button = st.form_submit_button("Login", use_container_width=True, key="ambulance_login_submit_button")
+
+            if submit_button:
+                if not email or not password:
+                    st.error("Email and Password are required.")
+                else:
+                    auth = initialize_firebase_ambulance_ui()
+                    if auth:
+                        try:
+                            with st.spinner("Authenticating..."):
+                                user = auth.sign_in_with_email_and_password(email, password)
+                                st.session_state.logged_in = True
+                                st.session_state.user_email = user['email']
+                                st.session_state.user_type = "ambulance"
+                                st.rerun()
+                        except Exception as e:
+                            error_message_display = "Authentication failed: An unexpected error occurred."
+                            try:
+                                error_info = e.args[1]
+                                if isinstance(error_info, dict) and 'code' in error_info:
+                                    error_code = error_info['code']
+                                    firebase_message = error_info.get('message', 'No specific message from Firebase.')
+                                    if error_code == 'AUTH_INVALID_EMAIL':
+                                        error_message_display = "Invalid email format. Please check your email."
+                                    elif error_code == 'AUTH_WRONG_PASSWORD':
+                                        error_message_display = "Incorrect password. Please try again."
+                                    elif error_code == 'AUTH_USER_NOT_FOUND' or error_code == 'AUTH_INVALID_LOGIN_CREDENTIALS':
+                                        error_message_display = "No user found with that email or invalid credentials."
+                                    else:
+                                        error_message_display = f"Firebase error: {error_code} - {firebase_message}"
+                                else:
+                                    error_message_display = f"Authentication failed: {e}"
+                            except (IndexError, KeyError, TypeError):
+                                error_message_display = f"An unexpected authentication error occurred: {e}"
+                            st.error(error_message_display)
+        if st.button("Back to User Type Selection", use_container_width=True, key="back_to_role_selection_ambulance"):
+            st.session_state.logged_in = False
+            if 'user_type' in st.session_state:
+                del st.session_state['user_type']
+            st.rerun()
+
+
+def ambulance_dashboard():
+    """Renders the dashboard for ambulance staff."""
+    st.title("Ambulance Staff Dashboard")
+    st.markdown("---")
+    st.write(f"Welcome, {st.session_state.get('user_email', 'Ambulance Staff')}!")
+
+    firebase_config = dict(st.secrets["firebase_config"])
+    pyrebase_app = pyrebase.initialize_app(firebase_config)
+    firebase_db = pyrebase_app.database()
+
+    # Create two columns for side-by-side layout for the whole dashboard
+    col1, col2 = st.columns([1, 1])
+
+    # Initialize session state for storing the latest submitted patient data for display
+    if 'latest_patient_data' not in st.session_state:
+        st.session_state.latest_patient_data = None
+
+    with col1:
+        st.subheader("Add New Patient Data")
+
+        with st.form("new_patient_form"):
+            # Create two sub-columns within the form itself
+            sub_col_left, sub_col_right = st.columns(2)
+
+            with sub_col_left:
+                # Basic Patient Info
+                st.markdown("##### Patient Information")
+                patient_id_input = st.text_input("Patient ID", value=f"P-C{random.randint(1000, 9999):04d}", help="Unique identifier for the patient (e.g., P-C1234)", key="form_patient_id")
+                age = st.number_input("Age", min_value=0, max_value=120, value=30, key="form_age")
+                gender = st.selectbox("Gender", ["Male", "Female", "Other"], key="form_gender")
+                chief_complaint = st.text_area("Chief Complaint", "Chest pain, shortness of breath", key="form_chief_complaint")
+                consciousness = st.selectbox("Consciousness", ["Alert", "Drowsy", "Confused", "Unconscious", "Unresponsive"], key="form_consciousness")
+
+                # Vital Signs
+                st.markdown("---")
+                st.markdown("##### Vital Signs")
+                hr = st.number_input("Heart Rate (bpm)", min_value=0, max_value=300, value=85, key="form_hr")
+                systolic_bp = st.number_input("Systolic BP (mmHg)", min_value=0, max_value=300, value=120, key="form_systolic_bp")
+                diastolic_bp = st.number_input("Diastolic BP (mmHg)", min_value=0, max_value=200, value=80, key="form_diastolic_bp")
+                resp_rate = st.number_input("Respiratory Rate (bpm)", min_value=0, max_value=100, value=18, key="form_resp_rate")
+                spo2 = st.number_input("SpO₂ (%)", min_value=0, max_value=100, value=98, key="form_spo2")
+                temperature = st.number_input("Temperature (°C)", min_value=20.0, max_value=45.0, value=37.0, step=0.1, key="form_temperature")
+                gcs = st.number_input("GCS Score", min_value=3, max_value=15, value=15, key="form_gcs")
+
+            with sub_col_right:
+                # Ambulance and Incident Details
+                st.markdown("##### Ambulance & Incident Details")
+                ambulance_id = st.text_input("Ambulance ID", value=f"AMB{random.randint(100, 999)}", key="form_ambulance_id")
+                city = st.text_input("City", value="Mumbai", key="form_city")
+                latitude = st.number_input("Latitude", value=19.0760, format="%.6f", key="form_latitude")
+                longitude = st.number_input("Longitude", value=72.8777, format="%.6f", key="form_longitude")
+                priority_level = st.selectbox("Priority Level", [1, 2, 3, 4], index=0, help="1=Highest, 4=Lowest", key="form_priority_level")
+                destination_hospital = st.text_input("Destination Hospital", "City General Hospital", key="form_destination_hospital")
+                equipment_used = st.multiselect("Equipment Used", ["Oxygen Mask", "BP Cuff", "Stretcher", "Defibrillator", "Ventilator", "IV Kit"], key="form_equipment_used")
+                medication_given = st.multiselect("Medication Given", ["Aspirin", "Nitroglycerin", "Epinephrine", "Salbutamol", "Glucose"], key="form_medication_given")
+                treatment_given = st.text_area("Treatment Given/Notes", "Initial assessment and stabilization.", key="form_treatment_given")
+
+                # Timestamps
+                st.markdown("---")
+                st.markdown("##### Time Details")
+                current_time = datetime.datetime.now()
+                timestamp = current_time.strftime("%Y-%m-%d %H:%M:%S")
+                pickup_time = st.text_input("Pickup Time (IST)", value=(current_time - datetime.timedelta(minutes=random.randint(5, 15))).strftime("%Y-%m-%d %H:%M:%S"), key="form_pickup_time")
+                arrival_time = st.text_input("Arrival at Hospital Time (IST) (estimated)", value=(current_time + datetime.timedelta(minutes=random.randint(15, 45))).strftime("%Y-%m-%d %H:%M:%S"), key="form_arrival_time")
+
+            # The submit button now spans across the width of col1, below the two sub-columns
+            st.markdown("---")
+            submit_data = st.form_submit_button("Submit Patient Data", type="primary", use_container_width=True)
+
+            if submit_data:
+                patient_data = {
+                    "patient_id": patient_id_input, # This is also stored within the data
+                    "timestamp": timestamp,
+                    "ambulance_id": ambulance_id,
+                    "city": city,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "age": age,
+                    "gender": gender,
+                    "chief_complaint": chief_complaint,
+                    "priority_level": priority_level,
+                    "heart_rate_bpm": hr,
+                    "systolic_bp_mmHg": systolic_bp,
+                    "diastolic_bp_mmHg": diastolic_bp,
+                    "respiratory_rate_bpm": resp_rate,
+                    "spo2_percent": spo2,
+                    "temperature_c": temperature,
+                    "consciousness": consciousness,
+                    "gcs": gcs,
+                    "equipment_used": equipment_used,
+                    "medication_given": medication_given,
+                    "treatment_given": treatment_given,
+                    "destination_hospital": destination_hospital,
+                    "gps_signal_strength": round(random.uniform(0.7, 1.0), 2),
+                    "connectivity": random.choice(['Excellent', 'Good', 'Fair', 'Poor']),
+                    "eta_minutes": random.randint(5, 30),
+                    "on_scene_duration": random.randint(10, 45),
+                    "pickup_time_IST": pickup_time,
+                    "arrival_at_hospital_time_IST": arrival_time,
+                }
+
+                try:
+                    # Using the patient_id_input as the key in Firebase ensures uniqueness for new entries
+                    firebase_db.child("patients").child(patient_id_input).set(patient_data)
+                    st.success(f"Patient {patient_id_input} data successfully uploaded to Firebase!")
+                    st.session_state.latest_patient_data = patient_data # Store the submitted data for display
+                    st.rerun() # Rerun to update the displayed data in col2
+                except Exception as e:
+                    st.error(f"Error uploading data to Firebase: {e}")
+
+    with col2:
+        st.subheader("Uploaded Patient Data (Latest)")
+        # Display latest patient data from Firebase
+        try:
+            all_patients = firebase_db.child("patients").get().val()
+            if all_patients:
+                df_display = pd.DataFrame.from_dict(all_patients, orient='index')
+                
+                # --- FIX FOR "cannot insert patient_id, already exists" ERROR ---
+                # If 'patient_id' exists as a column within the fetched data, drop it
+                # before resetting the index, as the index already holds the unique patient ID.
+                if 'patient_id' in df_display.columns:
+                    df_display = df_display.drop(columns=['patient_id'])
+                
+                df_display = df_display.reset_index(names='patient_id') # Move index to a column named 'patient_id'
+                
+                # Sort by timestamp to show latest at top
+                if 'timestamp' in df_display.columns:
+                    df_display['timestamp'] = pd.to_datetime(df_display['timestamp'], errors='coerce')
+                    df_display = df_display.sort_values(by='timestamp', ascending=False)
+                st.dataframe(df_display, use_container_width=True)
+            else:
+                st.info("No patient data uploaded yet.")
+        except Exception as e:
+            # More general error message, as the specific pandas error is now handled
+            st.warning(f"Could not retrieve patient data from Firebase for display: {e}")
+
+        # --- AMBULANCE INCIDENT DETAILS DISPLAYED BELOW UPLOADED PATIENT DATASET ---
+        st.markdown("---")
+        st.subheader("Latest Ambulance Incident Details")
+        
+        if st.session_state.latest_patient_data:
+            latest_data = st.session_state.latest_patient_data
+            st.write(f"**Patient ID:** {latest_data.get('patient_id', 'N/A')}")
+            st.write(f"**Ambulance ID:** {latest_data.get('ambulance_id', 'N/A')}")
+            st.write(f"**City:** {latest_data.get('city', 'N/A')}")
+            st.write(f"**Location:** Lat {latest_data.get('latitude', 'N/A')}, Lon {latest_data.get('longitude', 'N/A')}")
+            st.write(f"**Priority Level:** {latest_data.get('priority_level', 'N/A')}")
+            st.write(f"**Destination Hospital:** {latest_data.get('destination_hospital', 'N/A')}")
+            st.write(f"**Equipment Used:** {', '.join(latest_data.get('equipment_used', ['None']))}")
+            st.write(f"**Medication Given:** {', '.join(latest_data.get('medication_given', ['None']))}")
+            st.write(f"**Treatment Given/Notes:** {latest_data.get('treatment_given', 'N/A')}")
+            st.write(f"**Pickup Time (IST):** {latest_data.get('pickup_time_IST', 'N/A')}")
+            st.write(f"**Arrival at Hospital Time (IST) (estimated):** {latest_data.get('arrival_at_hospital_time_IST', 'N/A')}")
+            st.write(f"**ETA (minutes):** {latest_data.get('eta_minutes', 'N/A')}")
+            st.write(f"**GPS Signal Strength:** {latest_data.get('gps_signal_strength', 'N/A')}")
+            st.write(f"**Connectivity:** {latest_data.get('connectivity', 'N/A')}")
+            st.write(f"**On Scene Duration:** {latest_data.get('on_scene_duration', 'N/A')} minutes")
+        else:
+            st.info("Submit patient data on the left to see the latest incident details here.")
+
+
+    st.markdown("---")
+    if st.button("Logout", key="ambulance_logout_button", use_container_width=True, type="primary"):
+        for key in list(st.session_state.keys()):
+            if key not in ['theme.base']: # Preserve theme settings
+                del st.session_state[key]
+        st.rerun()
